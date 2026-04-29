@@ -1,0 +1,184 @@
+ContextForge RAG System — Sample Knowledge Base
+
+SECTION 1: INTRODUCTION TO RETRIEVAL-AUGMENTED GENERATION
+
+Retrieval-Augmented Generation (RAG) is an AI framework that enhances large language
+model (LLM) outputs by grounding them in external, verified knowledge. Rather than
+relying solely on information encoded during training, a RAG system retrieves relevant
+documents at query time and uses them as context for generating answers.
+
+RAG was introduced in the 2020 paper "Retrieval-Augmented Generation for
+Knowledge-Intensive NLP Tasks" by Lewis et al. at Meta AI. The paper demonstrated
+that combining retrieval with generation significantly outperforms purely parametric
+models on open-domain question answering benchmarks.
+
+The three core components of a RAG system are:
+1. Retriever: Finds relevant documents from a knowledge base
+2. Context Assembler: Structures retrieved information for the LLM
+3. Generator: Produces grounded responses using the LLM
+
+SECTION 2: CONTEXT FRAGMENTATION — THE CORE PROBLEM
+
+Context fragmentation is one of the most significant challenges in RAG system design.
+It occurs when related information is split across multiple document chunks in ways
+that prevent complete answers from being retrieved.
+
+Common causes of context fragmentation:
+- Fixed-size character splitting ignores sentence and paragraph boundaries
+- Lack of overlap between chunks causes information to be siloed
+- Poor chunking strategy fails to preserve semantic coherence
+- Cross-document references cannot be resolved by single-chunk retrieval
+
+The consequences of context fragmentation include:
+- Incomplete answers that miss important details
+- Contradictory responses when partial context is retrieved
+- High hallucination rates as the LLM fills in missing gaps
+- Poor user experience and low trust in AI-generated responses
+
+SECTION 3: SOLUTIONS TO CONTEXT FRAGMENTATION
+
+3.1 Semantic Chunking
+Unlike fixed-size splitting, semantic chunking respects sentence boundaries.
+The NLTK punkt tokenizer is used to split text at natural sentence endings.
+Paragraphs are treated as semantic units and kept together when possible.
+
+3.2 Sliding Window Overlap
+To prevent information loss at chunk boundaries, a sliding window approach
+adds context from neighbouring chunks. For example, with a 512-token chunk
+size and 64-token overlap, each chunk includes 64 tokens from the previous
+chunk and 64 tokens from the following chunk.
+
+3.3 Hybrid Search (Semantic + Keyword)
+Semantic search (FAISS with sentence embeddings) captures conceptual similarity
+but may miss exact keyword matches. BM25 keyword search captures lexical overlap
+but misses semantic relationships. Reciprocal Rank Fusion (RRF) combines both:
+
+  RRF(d) = Σ_r [1 / (k + rank_r(d))]
+
+where k=60 is a constant that dampens the impact of high ranks.
+
+3.4 Cross-Encoder Reranking
+First-stage retrieval (FAISS + BM25) optimises for recall. A cross-encoder
+reranker then re-scores each candidate by jointly encoding the query and
+document text. Models like ms-marco-MiniLM-L-6-v2 achieve significant
+precision improvements over bi-encoder first-stage retrieval.
+
+SECTION 4: MODEL CONTEXT PROTOCOL (MCP)
+
+The Model Context Protocol is a structured approach to assembling LLM prompts.
+It separates context into distinct layers with explicit token budgets:
+
+System Context (Priority: High, Budget: ~500 tokens)
+  Contains: Core instructions, persona definition, safety guidelines
+  Policy: Never compressed or truncated
+
+Retrieved Context (Priority: High, Budget: ~4000 tokens)
+  Contains: RAG chunks ordered by relevance score
+  Policy: Best chunks fit first; partial chunks not included
+
+User Context (Priority: Medium, Budget: ~1000 tokens)
+  Contains: Conversation history from previous turns
+  Policy: Compressed via LLM summarisation when budget is tight
+
+This separation prevents the most common context assembly error: retrieved
+chunks overwriting conversation history, which destroys multi-turn coherence.
+
+SECTION 5: MULTI-AGENT ARCHITECTURE
+
+The ContextForge system uses four specialised agents:
+
+RetrieverAgent
+  Input:  User query
+  Output: Ranked list of relevant chunks with scores
+  Method: Embedding → FAISS → BM25 → RRF → CrossEncoder
+
+ContextManagerAgent
+  Input:  Query + retrieved chunks + session ID
+  Output: Structured MCP context ready for LLM
+  Method: Memory load → Token budget allocation → Optional compression
+
+ResponseGeneratorAgent
+  Input:  MCP prompt string
+  Output: Generated answer
+  Method: Gemini API call with structured prompt
+
+ValidatorAgent
+  Input:  Answer + retrieved chunks
+  Output: Grounding score, confidence, hallucination risk
+  Method: Token overlap analysis + heuristic checks
+
+SECTION 6: GUARDRAILS AND SAFETY
+
+Input Validation
+  - Maximum length enforcement (4096 characters)
+  - Prompt injection detection via regex patterns
+  - Control character sanitisation
+
+Output Filtering
+  - PII redaction (emails, phone numbers, SSNs, card numbers)
+  - System prompt leakage prevention
+  - Content safety checks
+
+Hallucination Detection
+  - Claim extraction from generated answers
+  - N-gram overlap comparison with retrieved context
+  - Risk classification: low / medium / high
+
+Confidence Scoring
+  - Weighted combination of grounding score (50%), retrieval quality (35%), answer length (15%)
+  - Responses below minimum confidence threshold are flagged
+
+SECTION 7: OBSERVABILITY
+
+Structured Logging
+  All pipeline events are logged as JSON with timestamp, level, logger name,
+  and request ID. In development mode, pretty-printed coloured output is used.
+
+Pipeline Tracing
+  Every agent execution is timed and recorded in a circular buffer.
+  The /metrics/traces endpoint returns the last N traces with per-agent breakdown.
+
+Metrics
+  Rolling-window statistics include:
+  - Average and P95 latency
+  - Average retrieved chunks per query
+  - Average confidence score
+  - Hallucination rate (fraction flagged as high risk)
+  - Token budget hit rate (fraction exceeding 85% budget)
+  - Success rate
+
+SECTION 8: TECHNOLOGY STACK
+
+Backend: FastAPI (Python) — async, high-performance, auto-documented
+Embeddings: sentence-transformers/all-MiniLM-L6-v2 — local, 384-dim, fast
+Vector DB: FAISS (faiss-cpu) — no external service needed, disk-persistent
+Keyword Search: rank-bm25 — BM25Okapi implementation, disk-persistent
+Reranker: cross-encoder/ms-marco-MiniLM-L-6-v2 — significant precision gains
+LLM: Google Gemini (gemini-2.0-flash) — fast, high quality, generous free tier
+Database: MongoDB (Motor async) with in-memory fallback
+Frontend: React + Vite — modern, fast, real-time chat interface
+
+SECTION 9: PERFORMANCE BENCHMARKS
+
+On the MS MARCO dataset (1M passages):
+- FAISS semantic search alone: Recall@10 ≈ 0.72
+- BM25 alone: Recall@10 ≈ 0.68
+- Hybrid (RRF): Recall@10 ≈ 0.84 (+17% over semantic alone)
+- Hybrid + CrossEncoder reranking: NDCG@10 ≈ 0.73
+
+These numbers demonstrate why hybrid search + reranking is critical for
+production RAG systems. Using semantic search alone leaves significant
+recall on the table.
+
+SECTION 10: DEPLOYMENT
+
+Local Development:
+  1. Copy .env.example to .env and set GEMINI_API_KEY
+  2. Install dependencies: pip install -r requirements.txt
+  3. Run server: uvicorn backend.main:app --reload
+  4. Frontend: cd frontend && npm install && npm run dev
+
+Docker (Production):
+  docker-compose up --build
+  Access API: http://localhost:8000
+  Access UI: http://localhost:3000
